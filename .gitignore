@@ -1,0 +1,24 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+.pytest_cache/
+
+# Local runtime data (SQLite database, embeddings, downloaded models)
+data/*.db
+data/*.db-*
+data/*.sqlite*
+data/*.npy
+data/models/*.task
+data/models/*.onnx
+
+# InsightFace cache if placed locally
+.insightface/
+
+# IDE / OS
+.vscode/
+.idea/
+Thumbs.db
+.DS_Store
