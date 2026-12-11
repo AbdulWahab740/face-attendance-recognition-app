@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import sys
 from typing import Any
 
 import cv2
@@ -43,7 +44,15 @@ class CameraCapture:
             return
 
         logger.info("Opening camera device index %d...", self.config.device_index)
-        cap = cv2.VideoCapture(self.config.device_index)
+        if sys.platform.startswith("win"):
+            cap = cv2.VideoCapture(self.config.device_index, cv2.CAP_DSHOW)
+            if cap is None or not cap.isOpened():
+                if cap is not None:
+                    cap.release()
+                cap = cv2.VideoCapture(self.config.device_index)
+        else:
+            cap = cv2.VideoCapture(self.config.device_index)
+
         if cap is None or not cap.isOpened():
             if cap is not None:
                 cap.release()
@@ -54,6 +63,7 @@ class CameraCapture:
 
         cap.set(cv2.CAP_PROP_FRAME_WIDTH, self.config.frame_width)
         cap.set(cv2.CAP_PROP_FRAME_HEIGHT, self.config.frame_height)
+        cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
         self._cap = cap
         logger.info(
             "Camera opened (target %dx%d).",
@@ -78,6 +88,9 @@ class CameraCapture:
         h, w = frame.shape[:2]
         if w != target_w or h != target_h:
             frame = cv2.resize(frame, (target_w, target_h), interpolation=cv2.INTER_AREA)
+
+        if self.config.flip_horizontal:
+            frame = cv2.flip(frame, 1)
 
         return frame
 

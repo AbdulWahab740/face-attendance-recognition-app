@@ -19,10 +19,7 @@ POSE_PROMPTS: tuple[str, ...] = (
     "Look straight at the camera",
     "Turn head slightly LEFT",
     "Turn head slightly RIGHT",
-    "Tilt head slightly UP",
-    "Tilt head slightly DOWN",
-    "Change lighting/angle slightly",
-    "Look straight at the camera",
+    "Tilt head slightly UP or DOWN",
 )
 
 

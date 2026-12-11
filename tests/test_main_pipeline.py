@@ -91,10 +91,9 @@ def test_end_to_end_attendance_and_duplicate_prevention(tmp_path: Path) -> None:
             _meas(HeadDirection.CENTER),
             _meas(HeadDirection.CENTER),
             _meas(HeadDirection.CENTER, blinking=True),
-            _meas(HeadDirection.CENTER, blinking=True),
         ]
 
-        for _ in range(6):
+        for _ in range(5):
             out = runner.process_frame(frame)
 
         assert out.stage == AppStage.COOLDOWN

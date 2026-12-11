@@ -236,10 +236,13 @@ class AttendanceSessionRunner:
                 msg = f"ALREADY MARKED: {self._active_student_name} ({self._active_student_id})"
             return self._enter_cooldown(msg, (0, 200, 0))
 
+        yaw_txt = f"{measurement.yaw_deg:.1f}deg" if measurement.yaw_deg is not None else "N/A"
+        bl_txt = f"{measurement.blink_left:.2f}" if measurement.blink_left is not None else "N/A"
+        br_txt = f"{measurement.blink_right:.2f}" if measurement.blink_right is not None else "N/A"
         return PipelineFrameOutput(
             stage=self.stage,
             status_text=f"Student: {self._active_student_name} ({self._active_student_id})",
-            sub_text=f"{ch_status.message} | {ch_status.remaining_sec:.1f}s",
+            sub_text=f"{ch_status.message} ({ch_status.remaining_sec:.1f}s) | Yaw:{yaw_txt} Blink:{bl_txt}/{br_txt}",
             color_bgr=(0, 200, 255),
             boxes=[],
         )

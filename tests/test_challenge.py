@@ -113,10 +113,11 @@ def test_timeout_fails() -> None:
 
 def test_face_lost_fails_and_reset_recovers() -> None:
     clock = FakeClock()
-    ch = LivenessChallenge(config=LivenessConfig(), time_fn=clock)
+    ch = LivenessChallenge(config=LivenessConfig(max_face_lost_frames=3), time_fn=clock)
     ch.start([ChallengeAction.TURN_LEFT, ChallengeAction.BLINK])
 
-    status = ch.update(_meas(tracked=False))
+    for _ in range(3):
+        status = ch.update(_meas(tracked=False))
     assert status.state == ChallengeState.FAILED
 
     ch.reset()

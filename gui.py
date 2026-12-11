@@ -19,34 +19,45 @@ import numpy as np
 from PIL import Image, ImageTk
 
 from camera import CameraCapture
-from config import DEFAULT_CONFIG, ensure_directories, setup_logging
+from config import DEFAULT_CONFIG, CameraConfig, ensure_directories, setup_logging
 from database import DatabaseManager
 from detector_recognizer import FaceDetectorRecognizer
 from enroll import POSE_PROMPTS
 from hardware import HardwareController
 from liveness import LivenessDetector
 from main import AttendanceSessionRunner
-from quality import QualityChecker
+from quality import QualityChecker, TemporaryFaceDetector
 
 logger = logging.getLogger(__name__)
 
 
+CAMERA_OPTIONS: dict[str, int] = {
+    "Laptop Camera (0)": 0,
+    "Phone Camera (1)": 1,
+    "External Camera (2)": 2,
+}
+
+
 @dataclass
 class SharedUIState:
-    """Thread-safe snapshot shared between the vision worker and Tkinter UI."""
+    """Thread-safe snapshot shared between the camera, AI worker, and Tkinter UI."""
 
     lock: threading.Lock = field(default_factory=threading.Lock)
-    frame_rgb: np.ndarray | None = None
+    raw_frame: np.ndarray | None = None
+    raw_seq: int = 0
+    display_rgb: np.ndarray | None = None
+    display_seq: int = 0
     mode: str = "IDLE"  # IDLE | ATTENDANCE | ENROLL
     status_text: str = "Initializing models..."
     sub_text: str = "Please wait"
     status_color: str = "#facc15"
     models_ready: bool = False
     esp32_connected: bool = False
-    enroll_progress: str = ""
     enroll_done: bool = False
     enroll_error: str = ""
     refresh_tables: bool = False
+    overlay_boxes: list[tuple[int, int, int, int]] = field(default_factory=list)
+    overlay_bgr: tuple[int, int, int] = (0, 200, 0)
 
 
 class SmartAttendGUI:
@@ -66,13 +77,18 @@ class SmartAttendGUI:
         self._session_id = DEFAULT_CONFIG.default_session_id
         self._enroll_id = ""
         self._enroll_name = ""
+        self._camera_index = DEFAULT_CONFIG.camera.device_index
+        self._camera_switch_requested = threading.Event()
 
         self._photo_ref: ImageTk.PhotoImage | None = None
+        self._last_rendered_seq: int = -1
         self._build_ui()
 
+        self._cam_worker = threading.Thread(target=self._camera_worker, daemon=True)
         self._worker = threading.Thread(target=self._vision_worker, daemon=True)
+        self._cam_worker.start()
         self._worker.start()
-        self.root.after(30, self._poll_ui)
+        self.root.after(20, self._poll_ui)
 
     def _build_ui(self) -> None:
         style = ttk.Style()
@@ -90,15 +106,34 @@ class SmartAttendGUI:
         left = tk.Frame(container, bg="#1f2937", padx=10, pady=10)
         left.pack(side=tk.LEFT, fill=tk.BOTH, expand=False)
 
+        top_bar = tk.Frame(left, bg="#1f2937")
+        top_bar.pack(fill=tk.X, pady=(0, 6))
+
         self.lbl_banner = tk.Label(
-            left,
+            top_bar,
             text="SmartAttend AI",
             font=("Segoe UI", 13, "bold"),
             fg="#f9fafb",
             bg="#1f2937",
             anchor="w",
         )
-        self.lbl_banner.pack(fill=tk.X, pady=(0, 6))
+        self.lbl_banner.pack(side=tk.LEFT)
+
+        tk.Label(top_bar, text="Camera:", fg="#d1d5db", bg="#1f2937").pack(side=tk.RIGHT, padx=(8, 4))
+        default_label = next(
+            (lbl for lbl, idx in CAMERA_OPTIONS.items() if idx == DEFAULT_CONFIG.camera.device_index),
+            "Laptop Camera (0)",
+        )
+        self.var_cam = tk.StringVar(value=default_label)
+        self.cmb_cam = ttk.Combobox(
+            top_bar,
+            textvariable=self.var_cam,
+            values=tuple(CAMERA_OPTIONS.keys()),
+            width=18,
+            state="readonly",
+        )
+        self.cmb_cam.pack(side=tk.RIGHT)
+        self.cmb_cam.bind("<<ComboboxSelected>>", lambda _e: self._switch_camera())
 
         self.lbl_video = tk.Label(left, bg="#000000", width=640, height=480)
         self.lbl_video.pack()
@@ -159,7 +194,7 @@ class SmartAttendGUI:
 
         tk.Label(
             tab_enroll,
-            text="Stores 7 pose-guided 512-d ArcFace embeddings locally (no photos saved).",
+            text="Stores 4 pose-guided 512-d ArcFace embeddings locally (no photos saved).",
             font=("Segoe UI", 9),
             fg="#9ca3af",
             bg="#1f2937",
@@ -308,6 +343,14 @@ class SmartAttendGUI:
         with self._mode_lock:
             self._target_mode = "IDLE"
 
+    def _switch_camera(self) -> None:
+        idx = CAMERA_OPTIONS.get(self.var_cam.get())
+        if idx is None:
+            return
+        with self._mode_lock:
+            self._camera_index = idx
+        self._camera_switch_requested.set()
+
     def _start_enrollment(self) -> None:
         sid = self.ent_id.get().strip()
         name = self.ent_name.get().strip()
@@ -362,6 +405,47 @@ class SmartAttendGUI:
             db.close()
         self._refresh_tables()
 
+    def _camera_worker(self) -> None:
+        """Continuously read 640x480 frames at full camera FPS without AI blocking."""
+        seq = 0
+        while not self._stop_event.is_set():
+            with self._mode_lock:
+                cam_idx = self._camera_index
+            self._camera_switch_requested.clear()
+
+            cam_cfg = CameraConfig(
+                device_index=cam_idx,
+                frame_width=DEFAULT_CONFIG.camera.frame_width,
+                frame_height=DEFAULT_CONFIG.camera.frame_height,
+                flip_horizontal=DEFAULT_CONFIG.camera.flip_horizontal,
+            )
+            try:
+                with CameraCapture(cam_cfg) as cam:
+                    while not self._stop_event.is_set() and not self._camera_switch_requested.is_set():
+                        frame = cam.read_frame()
+                        seq += 1
+                        with self.state.lock:
+                            self.state.raw_frame = frame
+                            self.state.raw_seq = seq
+                            boxes = list(self.state.overlay_boxes)
+                            color_bgr = self.state.overlay_bgr
+
+                        display = frame.copy()
+                        for x1, y1, x2, y2 in boxes:
+                            cv2.rectangle(display, (x1, y1), (x2, y2), color_bgr, 2)
+                        rgb = cv2.cvtColor(display, cv2.COLOR_BGR2RGB)
+
+                        with self.state.lock:
+                            self.state.display_rgb = rgb
+                            self.state.display_seq = seq
+            except Exception as exc:
+                logger.error("Camera %d error: %s", cam_idx, exc)
+                with self.state.lock:
+                    self.state.status_text = f"Camera {cam_idx} unavailable"
+                    self.state.sub_text = str(exc)
+                    self.state.status_color = "#ef4444"
+                self._camera_switch_requested.wait(1.0)
+
     def _vision_worker(self) -> None:
         ensure_directories()
         db = DatabaseManager()
@@ -369,6 +453,7 @@ class SmartAttendGUI:
         liveness_detector = LivenessDetector(DEFAULT_CONFIG.liveness)
         hardware = HardwareController(DEFAULT_CONFIG.hardware)
         quality_checker = QualityChecker(DEFAULT_CONFIG.quality)
+        fast_detector = TemporaryFaceDetector()
 
         try:
             db.connect()
@@ -381,7 +466,7 @@ class SmartAttendGUI:
                 self.state.models_ready = True
                 self.state.esp32_connected = hw_ok
                 self.state.status_text = "Ready (Idle)"
-                self.state.sub_text = "Click 'Start Attendance' or 'Start Enrollment'"
+                self.state.sub_text = "Click 'Start Insert Face' or 'Start Verify & Attendance'"
                 self.state.status_color = "#22c55e"
 
             runner: AttendanceSessionRunner | None = None
@@ -389,100 +474,120 @@ class SmartAttendGUI:
             enroll_embeddings: list[np.ndarray] = []
             active_enroll_id = ""
             active_enroll_name = ""
+            last_processed_seq = -1
 
-            with CameraCapture(DEFAULT_CONFIG.camera) as cam:
-                while not self._stop_event.is_set():
-                    frame = cam.read_frame()
+            while not self._stop_event.is_set():
+                with self.state.lock:
+                    frame = self.state.raw_frame
+                    seq = self.state.raw_seq
 
-                    with self._mode_lock:
-                        desired_mode = self._target_mode
-                        desired_session = self._session_id
-                        desired_eid = self._enroll_id
-                        desired_ename = self._enroll_name
+                if frame is None or seq == last_processed_seq:
+                    self._stop_event.wait(0.01)
+                    continue
+                last_processed_seq = seq
 
-                    # Handle mode transitions
-                    if desired_mode != active_mode or (
-                        desired_mode == "ATTENDANCE" and runner is not None and runner.session_id != desired_session
-                    ):
-                        active_mode = desired_mode
-                        runner = None
-                        enroll_embeddings = []
-                        self._capture_requested.clear()
+                with self._mode_lock:
+                    desired_mode = self._target_mode
+                    desired_session = self._session_id
+                    desired_eid = self._enroll_id
+                    desired_ename = self._enroll_name
 
-                        if active_mode == "ATTENDANCE":
-                            runner = AttendanceSessionRunner(
-                                session_id=desired_session,
-                                db=db,
-                                recognizer=recognizer,
-                                liveness_detector=liveness_detector,
-                                hardware=hardware,
-                                config=DEFAULT_CONFIG,
-                            )
-                        elif active_mode == "ENROLL":
-                            if db.student_exists(desired_eid):
-                                with self.state.lock:
-                                    self.state.enroll_error = f"Student ID '{desired_eid}' already exists."
-                                with self._mode_lock:
-                                    self._target_mode = "IDLE"
-                                active_mode = "IDLE"
-                            else:
-                                active_enroll_id = desired_eid
-                                active_enroll_name = desired_ename
+                # Handle mode transitions
+                if desired_mode != active_mode or (
+                    desired_mode == "ATTENDANCE" and runner is not None and runner.session_id != desired_session
+                ):
+                    active_mode = desired_mode
+                    runner = None
+                    enroll_embeddings = []
+                    self._capture_requested.clear()
 
-                    display = frame.copy()
-                    status_text = "Ready (Idle)"
-                    sub_text = "Select Attendance or Enrollment"
-                    status_color = "#9ca3af"
-                    refresh = False
-
-                    if active_mode == "ATTENDANCE" and runner is not None:
-                        out = runner.process_frame(frame)
-                        for x1, y1, x2, y2 in out.boxes:
-                            cv2.rectangle(display, (x1, y1), (x2, y2), out.color_bgr, 2)
-                        status_text = out.status_text
-                        sub_text = out.sub_text
-                        b, g, r = out.color_bgr
-                        status_color = f"#{r:02x}{g:02x}{b:02x}"
-                        if "PASS: Attendance marked" in out.status_text:
-                            refresh = True
-
+                    if active_mode == "ATTENDANCE":
+                        runner = AttendanceSessionRunner(
+                            session_id=desired_session,
+                            db=db,
+                            recognizer=recognizer,
+                            liveness_detector=liveness_detector,
+                            hardware=hardware,
+                            config=DEFAULT_CONFIG,
+                        )
                     elif active_mode == "ENROLL":
+                        if db.student_exists(desired_eid):
+                            with self.state.lock:
+                                self.state.enroll_error = f"Student ID '{desired_eid}' already exists."
+                            with self._mode_lock:
+                                self._target_mode = "IDLE"
+                            active_mode = "IDLE"
+                        else:
+                            active_enroll_id = desired_eid
+                            active_enroll_name = desired_ename
+
+                status_text = "Ready (Idle)"
+                sub_text = "Select Insert New Face or Verify Against Database"
+                status_color = "#9ca3af"
+                overlay_boxes: list[tuple[int, int, int, int]] = []
+                overlay_bgr = (0, 200, 0)
+                refresh = False
+
+                if active_mode == "ATTENDANCE" and runner is not None:
+                    out = runner.process_frame(frame)
+                    overlay_boxes = out.boxes
+                    overlay_bgr = out.color_bgr
+                    status_text = out.status_text
+                    sub_text = out.sub_text
+                    b, g, r = out.color_bgr
+                    status_color = f"#{r:02x}{g:02x}{b:02x}"
+                    if "PASS: Attendance marked" in out.status_text:
+                        refresh = True
+
+                elif active_mode == "ENROLL":
+                    capture_now = self._capture_requested.is_set()
+                    if capture_now:
+                        self._capture_requested.clear()
                         faces = recognizer.get_all_faces(frame)
                         boxes = [f.bbox for f in faces]
                         q_res = quality_checker.evaluate(frame, boxes)
-                        color_bgr = (0, 200, 0) if q_res.is_acceptable else (0, 0, 255)
-                        for x1, y1, x2, y2 in boxes:
-                            cv2.rectangle(display, (x1, y1), (x2, y2), color_bgr, 2)
+                        overlay_boxes = boxes
+                        overlay_bgr = (0, 200, 0) if q_res.is_acceptable else (0, 0, 255)
+                        q_ok = q_res.is_acceptable
+                        q_msg = q_res.message
 
-                        target = DEFAULT_CONFIG.enrollment.target_samples
-                        pose = POSE_PROMPTS[min(len(enroll_embeddings), len(POSE_PROMPTS) - 1)]
-                        status_text = f"Enrolling {active_enroll_id}: {len(enroll_embeddings)}/{target}"
-                        sub_text = f"{pose} | {q_res.message}"
-                        status_color = "#22c55e" if q_res.is_acceptable else "#ef4444"
+                        if q_res.is_acceptable and len(faces) == 1:
+                            enroll_embeddings.append(faces[0].embedding)
+                            if len(enroll_embeddings) >= DEFAULT_CONFIG.enrollment.target_samples:
+                                db.add_student(active_enroll_id, active_enroll_name, enroll_embeddings)
+                                refresh = True
+                                with self.state.lock:
+                                    self.state.enroll_done = True
+                                with self._mode_lock:
+                                    self._target_mode = "IDLE"
+                                active_mode = "IDLE"
+                    else:
+                        # Downscale 2x for fast Haar detection (~8ms)
+                        small = cv2.resize(frame, (320, 240))
+                        small_boxes = fast_detector.detect(small)
+                        boxes = [(x1 * 2, y1 * 2, x2 * 2, y2 * 2) for (x1, y1, x2, y2) in small_boxes]
+                        q_res = quality_checker.evaluate(frame, boxes)
+                        overlay_boxes = boxes
+                        overlay_bgr = (0, 200, 0) if q_res.is_acceptable else (0, 0, 255)
+                        q_ok = q_res.is_acceptable
+                        q_msg = q_res.message
 
-                        if self._capture_requested.is_set():
-                            self._capture_requested.clear()
-                            if q_res.is_acceptable and len(faces) == 1:
-                                enroll_embeddings.append(faces[0].embedding)
-                                if len(enroll_embeddings) >= target:
-                                    db.add_student(active_enroll_id, active_enroll_name, enroll_embeddings)
-                                    refresh = True
-                                    with self.state.lock:
-                                        self.state.enroll_done = True
-                                    with self._mode_lock:
-                                        self._target_mode = "IDLE"
-                                    active_mode = "IDLE"
+                    target = DEFAULT_CONFIG.enrollment.target_samples
+                    pose = POSE_PROMPTS[min(len(enroll_embeddings), len(POSE_PROMPTS) - 1)]
+                    status_text = f"Enrolling {active_enroll_id}: {len(enroll_embeddings)}/{target}"
+                    sub_text = f"{pose} | {q_msg}"
+                    status_color = "#22c55e" if q_ok else "#ef4444"
 
-                    rgb = cv2.cvtColor(display, cv2.COLOR_BGR2RGB)
-                    with self.state.lock:
-                        self.state.frame_rgb = rgb
-                        self.state.mode = active_mode
-                        self.state.status_text = status_text
-                        self.state.sub_text = sub_text
-                        self.state.status_color = status_color
-                        self.state.esp32_connected = hardware.is_connected
-                        if refresh:
-                            self.state.refresh_tables = True
+                with self.state.lock:
+                    self.state.mode = active_mode
+                    self.state.status_text = status_text
+                    self.state.sub_text = sub_text
+                    self.state.status_color = status_color
+                    self.state.overlay_boxes = overlay_boxes
+                    self.state.overlay_bgr = overlay_bgr
+                    self.state.esp32_connected = hardware.is_connected
+                    if refresh:
+                        self.state.refresh_tables = True
 
         except Exception as exc:
             logger.error("Vision worker stopped with error: %s", exc)
@@ -500,7 +605,8 @@ class SmartAttendGUI:
             return
 
         with self.state.lock:
-            frame_rgb = self.state.frame_rgb
+            display_rgb = self.state.display_rgb
+            display_seq = self.state.display_seq
             status_text = self.state.status_text
             sub_text = self.state.sub_text
             status_color = self.state.status_color
@@ -513,8 +619,9 @@ class SmartAttendGUI:
             self.state.enroll_done = False
             self.state.enroll_error = ""
 
-        if frame_rgb is not None:
-            img = Image.fromarray(frame_rgb)
+        if display_rgb is not None and display_seq != self._last_rendered_seq:
+            self._last_rendered_seq = display_seq
+            img = Image.fromarray(display_rgb)
             self._photo_ref = ImageTk.PhotoImage(image=img)
             self.lbl_video.configure(image=self._photo_ref)
 
@@ -531,10 +638,12 @@ class SmartAttendGUI:
         if enroll_err:
             messagebox.showerror("Enrollment Error", enroll_err)
 
-        self.root.after(20, self._poll_ui)
+        self.root.after(15, self._poll_ui)
 
     def _on_close(self) -> None:
         self._stop_event.set()
+        if self._cam_worker.is_alive():
+            self._cam_worker.join(timeout=2.0)
         if self._worker.is_alive():
             self._worker.join(timeout=2.0)
         self.root.destroy()

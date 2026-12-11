@@ -21,6 +21,7 @@ class CameraConfig:
     device_index: int = 0
     frame_width: int = 640
     frame_height: int = 480
+    flip_horizontal: bool = True
 
 
 @dataclass(frozen=True)
@@ -28,9 +29,9 @@ class QualityConfig:
     """Image-quality validation thresholds."""
 
     min_face_size_px: int = 100
-    min_laplacian_var: float = 80.0
-    min_brightness: float = 50.0
-    max_brightness: float = 210.0
+    min_laplacian_var: float = 30.0
+    min_brightness: float = 35.0
+    max_brightness: float = 215.0
 
 
 @dataclass(frozen=True)
@@ -50,14 +51,15 @@ class RecognitionConfig:
 class LivenessConfig:
     """MediaPipe liveness and active challenge thresholds."""
 
-    yaw_threshold_deg: float = 20.0
-    center_yaw_tolerance_deg: float = 8.0
-    blink_threshold: float = 0.50
-    smoothing_alpha: float = 0.4
+    yaw_threshold_deg: float = 14.0
+    center_yaw_tolerance_deg: float = 10.0
+    blink_threshold: float = 0.30
+    smoothing_alpha: float = 0.5
     min_actions: int = 2
     max_actions: int = 3
-    action_timeout_sec: float = 4.0
-    hold_frames_required: int = 3
+    action_timeout_sec: float = 7.0
+    hold_frames_required: int = 2
+    max_face_lost_frames: int = 3
 
 
 @dataclass(frozen=True)
@@ -73,8 +75,8 @@ class HardwareConfig:
 class EnrollmentConfig:
     """Student enrollment capture configuration."""
 
-    target_samples: int = 7
-    min_samples: int = 5
+    target_samples: int = 4
+    min_samples: int = 3
     max_samples: int = 10
     min_sample_interval_sec: float = 0.6
 

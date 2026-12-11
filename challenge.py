@@ -92,6 +92,7 @@ class LivenessChallenge:
         self._action_hold_count: int = 0
         self._wrong_hold_count: int = 0
         self._center_hold_count: int = 0
+        self._face_lost_count: int = 0
         self._failure_reason: str = ""
 
     @property
@@ -140,6 +141,7 @@ class LivenessChallenge:
         self._action_hold_count = 0
         self._wrong_hold_count = 0
         self._center_hold_count = 0
+        self._face_lost_count = 0
         self._failure_reason = ""
         self._step_start_time = self._time_fn()
         self.state = ChallengeState.WAITING_FOR_ACTION
@@ -157,6 +159,7 @@ class LivenessChallenge:
         self._action_hold_count = 0
         self._wrong_hold_count = 0
         self._center_hold_count = 0
+        self._face_lost_count = 0
         self._failure_reason = ""
 
     def _fail(self, reason: str, state: ChallengeState = ChallengeState.FAILED) -> ChallengeStatus:
@@ -196,7 +199,11 @@ class LivenessChallenge:
             return self._build_status(msg)
 
         if not measurement.face_tracked:
-            return self._fail("Face lost during challenge", ChallengeState.FAILED)
+            self._face_lost_count += 1
+            if self._face_lost_count >= self.config.max_face_lost_frames:
+                return self._fail("Face lost during challenge", ChallengeState.FAILED)
+            return self._build_status("Keep your face in frame")
+        self._face_lost_count = 0
 
         if self._remaining_time() <= 0.0:
             return self._fail("Challenge timed out", ChallengeState.TIMEOUT)
@@ -243,7 +250,7 @@ class LivenessChallenge:
 
         if matched:
             self._action_hold_count += 1
-            required_holds = 2 if expected == ChallengeAction.BLINK else self.config.hold_frames_required
+            required_holds = 1 if expected == ChallengeAction.BLINK else self.config.hold_frames_required
             if self._action_hold_count >= required_holds:
                 return self._advance_after_action(expected)
         else:

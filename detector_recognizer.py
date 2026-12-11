@@ -123,9 +123,10 @@ class FaceDetectorRecognizer:
             app = FaceAnalysis(
                 name=self.config.model_name,
                 providers=list(self.config.onnx_providers),
+                allowed_modules=["detection", "recognition"],
             )
-            # ctx_id=-1 selects CPU execution in InsightFace.
-            app.prepare(ctx_id=-1, det_size=(640, 640))
+            # ctx_id=-1 selects CPU execution in InsightFace; 320x320 speeds up CPU detection.
+            app.prepare(ctx_id=-1, det_size=(320, 320))
             self._app = app
             self._initialized = True
             logger.info("InsightFace '%s' initialized successfully.", self.config.model_name)

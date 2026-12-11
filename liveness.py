@@ -189,18 +189,16 @@ class LivenessDetector:
                 getattr(cat, "category_name", ""): float(getattr(cat, "score", 0.0))
                 for cat in blendshapes_list[0]
             }
+            # Keep raw blink scores (no EMA) so brief natural blinks are not attenuated.
             if "eyeBlinkLeft" in score_map:
-                self._smooth_blink_left = self._ema(self._smooth_blink_left, score_map["eyeBlinkLeft"])
-                blink_left = self._smooth_blink_left
+                blink_left = score_map["eyeBlinkLeft"]
             if "eyeBlinkRight" in score_map:
-                self._smooth_blink_right = self._ema(self._smooth_blink_right, score_map["eyeBlinkRight"])
-                blink_right = self._smooth_blink_right
+                blink_right = score_map["eyeBlinkRight"]
 
         is_blinking = bool(
             blink_left is not None
             and blink_right is not None
-            and blink_left >= self.config.blink_threshold
-            and blink_right >= self.config.blink_threshold
+            and ((blink_left + blink_right) / 2.0) >= self.config.blink_threshold
         )
 
         return LivenessMeasurement(
