@@ -76,8 +76,9 @@ def test_enroll_student_skips_poor_quality_and_saves_embeddings(tmp_path: Path) 
     mock_cam = MagicMock()
     mock_cam.__enter__.return_value = mock_cam
     mock_cam.__exit__.return_value = None
-    # First frame is too dark (should be rejected), next 5 frames are good
-    mock_cam.read_frame.side_effect = [dark_frame] + [good_frame] * 5
+    # Frame 1: dark (SPACE pressed -> skipped), Frame 2: good (no SPACE -> not auto-captured),
+    # Frames 3..7: good + SPACE pressed -> 5 samples saved
+    mock_cam.read_frame.side_effect = [dark_frame] + [good_frame] * 6
 
     mock_rec = MagicMock()
     unit_emb = normalize_embedding(np.arange(1, 513, dtype=np.float32))
@@ -90,7 +91,7 @@ def test_enroll_student_skips_poor_quality_and_saves_embeddings(tmp_path: Path) 
         patch("enroll.FaceDetectorRecognizer", return_value=mock_rec),
         patch("enroll.CameraCapture", return_value=mock_cam),
         patch("enroll.cv2.imshow"),
-        patch("enroll.cv2.waitKey", return_value=255),
+        patch("enroll.cv2.waitKey", side_effect=[ord(" "), 255] + [ord(" ")] * 5),
         patch("enroll.cv2.destroyAllWindows"),
     ):
         ok = enroll_student("STU100", "Test Student", config=cfg, target_samples=5)

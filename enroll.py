@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import logging
-import time
 
 import cv2
 import numpy as np
@@ -65,11 +64,10 @@ def enroll_student(
         recognizer.initialize()
 
         collected_embeddings: list[np.ndarray] = []
-        last_capture_time = 0.0
 
         with CameraCapture(config.camera) as cam:
             logger.info(
-                "Starting enrollment for '%s' (%s). Target samples: %d. Press 'q' to cancel.",
+                "Starting enrollment for '%s' (%s). Target samples: %d. Press SPACE to capture, 'q' to cancel.",
                 clean_id,
                 clean_name,
                 desired_samples,
@@ -80,25 +78,8 @@ def enroll_student(
                 boxes = [face.bbox for face in faces]
                 q_res = quality_checker.evaluate(frame, boxes)
 
-                now = time.monotonic()
                 prompt_idx = min(len(collected_embeddings), len(POSE_PROMPTS) - 1)
                 pose_hint = POSE_PROMPTS[prompt_idx]
-
-                captured_this_frame = False
-                if (
-                    q_res.is_acceptable
-                    and len(faces) == 1
-                    and (now - last_capture_time) >= config.enrollment.min_sample_interval_sec
-                ):
-                    collected_embeddings.append(faces[0].embedding)
-                    last_capture_time = now
-                    captured_this_frame = True
-                    logger.info(
-                        "Captured sample %d/%d for student '%s'.",
-                        len(collected_embeddings),
-                        desired_samples,
-                        clean_id,
-                    )
 
                 display = frame.copy()
                 color = (0, 200, 0) if q_res.is_acceptable else (0, 0, 255)
@@ -107,10 +88,10 @@ def enroll_student(
 
                 cv2.putText(
                     display,
-                    f"Enrolling: {clean_id} - {clean_name}",
+                    f"Enrolling: {clean_id} - {clean_name} (SPACE=Capture, Q=Cancel)",
                     (10, 25),
                     cv2.FONT_HERSHEY_SIMPLEX,
-                    0.6,
+                    0.5,
                     (255, 255, 0),
                     2,
                 )
@@ -123,10 +104,9 @@ def enroll_student(
                     (255, 255, 255),
                     2,
                 )
-                status_text = "Sample captured!" if captured_this_frame else q_res.message
                 cv2.putText(
                     display,
-                    f"Quality: {status_text}",
+                    f"Quality: {q_res.message}",
                     (10, 85),
                     cv2.FONT_HERSHEY_SIMPLEX,
                     0.55,
@@ -139,6 +119,18 @@ def enroll_student(
                 if key in (ord("q"), 27):
                     logger.warning("Enrollment cancelled by operator.")
                     return False
+
+                if key == ord(" "):
+                    if q_res.is_acceptable and len(faces) == 1:
+                        collected_embeddings.append(faces[0].embedding)
+                        logger.info(
+                            "Captured sample %d/%d for student '%s'.",
+                            len(collected_embeddings),
+                            desired_samples,
+                            clean_id,
+                        )
+                    else:
+                        logger.warning("Capture skipped: %s", q_res.message)
 
         if len(collected_embeddings) < config.enrollment.min_samples:
             logger.error("Enrollment failed: insufficient samples collected.")

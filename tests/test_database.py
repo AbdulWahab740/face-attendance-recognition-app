@@ -80,3 +80,28 @@ def test_attendance_insert_duplicate_and_validation(tmp_path: Path) -> None:
         # Non-PASS liveness rejected
         with pytest.raises(ValueError, match="PASS"):
             db.record_attendance("S010", "CS101_L3", "FAIL")
+
+
+def test_embedding_nan_zero_norm_and_student_deletion(tmp_path: Path) -> None:
+    db_file = tmp_path / "test_cleanup.db"
+    with DatabaseManager(db_file) as db:
+        nan_vec = np.full(512, np.nan, dtype=np.float32)
+        with pytest.raises(ValueError, match="NaN"):
+            db.add_student("S020", "NanStudent", [nan_vec])
+
+        zero_vec = np.zeros(512, dtype=np.float32)
+        with pytest.raises(ValueError, match="zero norm"):
+            db.add_student("S021", "ZeroStudent", [zero_vec])
+
+        # Unnormalized valid vector is normalized on save
+        raw_vec = np.full(512, 5.0, dtype=np.float32)
+        db.add_student("S022", "ValidStudent", [raw_vec])
+        assert len(db.list_students()) == 1
+        _, loaded = db.get_all_embeddings()["S022"]
+        assert np.isclose(np.linalg.norm(loaded[0]), 1.0, atol=1e-6)
+
+        # Delete removes student and cascades embeddings
+        assert db.delete_student("S022") is True
+        assert db.delete_student("S022") is False
+        assert db.list_students() == []
+        assert db.get_all_embeddings() == {}

@@ -181,7 +181,13 @@ class DatabaseManager:
             vec = np.asarray(emb, dtype=np.float32).reshape(-1)
             if vec.size != 512:
                 raise ValueError(f"Expected 512-d embedding, got shape {vec.shape}.")
-            serialized.append(vec.tobytes())
+            if not np.all(np.isfinite(vec)):
+                raise ValueError("Embedding contains NaN or infinite values.")
+            norm = float(np.linalg.norm(vec))
+            if norm <= 0.0:
+                raise ValueError("Embedding vector cannot have zero norm.")
+            normalized = (vec / norm).astype(np.float32)
+            serialized.append(normalized.tobytes())
 
         now = _utc_now_iso()
         try:
@@ -220,11 +226,48 @@ class DatabaseManager:
             sid = str(row["student_id"])
             name = str(row["name"])
             vec = np.frombuffer(row["embedding"], dtype=np.float32).copy()
+            if vec.size != 512 or not np.all(np.isfinite(vec)):
+                logger.warning("Skipping corrupt embedding for student '%s'.", sid)
+                continue
+            norm = float(np.linalg.norm(vec))
+            if norm <= 0.0:
+                logger.warning("Skipping zero-norm embedding for student '%s'.", sid)
+                continue
+            vec = (vec / norm).astype(np.float32)
             if sid not in enrolled:
                 enrolled[sid] = (name, [vec])
             else:
                 enrolled[sid][1].append(vec)
         return enrolled
+
+    def list_students(self) -> list[StudentRecord]:
+        """Return all enrolled student metadata ordered by ID."""
+        conn = self._require_conn()
+        rows = conn.execute(
+            "SELECT id, name, created_at FROM students ORDER BY id;"
+        ).fetchall()
+        return [
+            StudentRecord(
+                student_id=str(row["id"]),
+                name=str(row["name"]),
+                created_at=str(row["created_at"]),
+            )
+            for row in rows
+        ]
+
+    def delete_student(self, student_id: str) -> bool:
+        """Delete a student and cascade-delete their embeddings and attendance."""
+        clean_id = student_id.strip()
+        conn = self._require_conn()
+        try:
+            with conn:
+                cursor = conn.execute("DELETE FROM students WHERE id = ?;", (clean_id,))
+            deleted = cursor.rowcount > 0
+            if deleted:
+                logger.info("Deleted student '%s' and associated records.", clean_id)
+            return deleted
+        except sqlite3.Error as exc:
+            raise DatabaseError(f"Failed to delete student '{clean_id}': {exc}") from exc
 
     def record_attendance(self, student_id: str, session_id: str, liveness_result: str) -> bool:
         """Insert an attendance record if not already present for the session.
