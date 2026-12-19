@@ -62,15 +62,11 @@ def test_end_to_end_attendance_and_duplicate_prevention(tmp_path: Path) -> None:
         rec.get_all_faces = MagicMock(return_value=[alice_face])  # type: ignore[method-assign]
 
         liveness_det = MagicMock()
-        hardware = MagicMock()
-        hardware.is_connected = True
-
         runner = AttendanceSessionRunner(
             session_id="CS101",
             db=db,
             recognizer=rec,
             liveness_detector=liveness_det,
-            hardware=hardware,
             config=cfg,
             cooldown_sec=0.0,
         )
@@ -98,12 +94,11 @@ def test_end_to_end_attendance_and_duplicate_prevention(tmp_path: Path) -> None:
 
         assert out.stage == AppStage.COOLDOWN
         assert "PASS" in out.status_text
-        hardware.send_ok.assert_called_once()
         assert len(db.get_attendance("CS101")) == 1
         assert db.record_attendance("S001", "CS101", "PASS") is False
 
 
-def test_end_to_end_identity_takeover_fails_and_sends_fail(tmp_path: Path) -> None:
+def test_end_to_end_identity_takeover_fails(tmp_path: Path) -> None:
     db_file = tmp_path / "e2e_fail.db"
     cfg = AppConfig(
         quality=QualityConfig(min_face_size_px=100, min_laplacian_var=50.0),
@@ -127,14 +122,11 @@ def test_end_to_end_identity_takeover_fails_and_sends_fail(tmp_path: Path) -> No
 
         liveness_det = MagicMock()
         liveness_det.process_frame.return_value = _meas(HeadDirection.CENTER)
-        hardware = MagicMock()
-
         runner = AttendanceSessionRunner(
             session_id="CS101",
             db=db,
             recognizer=rec,
             liveness_detector=liveness_det,
-            hardware=hardware,
             config=cfg,
             cooldown_sec=0.0,
         )
@@ -146,5 +138,4 @@ def test_end_to_end_identity_takeover_fails_and_sends_fail(tmp_path: Path) -> No
 
         assert out.stage == AppStage.COOLDOWN
         assert "FAIL" in out.status_text
-        hardware.send_fail.assert_called_once()
         assert len(db.get_attendance("CS101")) == 0

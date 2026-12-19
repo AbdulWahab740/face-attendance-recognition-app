@@ -4,14 +4,31 @@ FastAPI backend for the Face Attendance Recognition mobile app. It uses InsightF
 
 ## Run
 
-Use Python 3.10 or 3.11. Install dependencies and start the server:
+## Local development
+
+Use Python 3.10, 3.11, or 3.12. Install dependencies and start locally with SQLite:
 
 ```powershell
 python -m pip install -r requirements.txt
 uvicorn api:app --host 0.0.0.0 --port 8000
 ```
 
-The server initializes InsightFace and MediaPipe models at startup. Place `face_landmarker.task` at `data/models/face_landmarker.task`. Open `http://localhost:8000/docs` for interactive API documentation. For phone testing, use the computer's LAN IP instead of `localhost` and allow port 8000 through the local firewall.
+The server initializes InsightFace and MediaPipe models at startup. The `data/models/face_landmarker.task` asset is included in this project. Open `http://localhost:8000/docs` for interactive API documentation. For phone testing, use the computer's LAN IP instead of `localhost` and allow port 8000 through the local firewall.
+
+## Deploy to Vercel Hobby with Supabase
+
+Vercel's filesystem and function memory are temporary, so the deployed app uses Supabase Postgres for students, embeddings, attendance, and in-progress liveness state. SQLite remains the local-development default.
+
+1. Create a Supabase project and run [`supabase_schema.sql`](supabase_schema.sql) once in its SQL Editor.
+2. In Vercel, import the GitHub repository and deploy from the project root. The Python entrypoint and runtime are set in `pyproject.toml`; `vercel.json` sets the Hobby maximum function duration and excludes local/test files.
+3. Add these Vercel environment variables for Production (and Preview if needed):
+
+   - `SUPABASE_URL` — Project URL from Supabase API settings.
+   - `SUPABASE_SERVICE_ROLE_KEY` — server-only service role key. Never put this key in the mobile app.
+
+4. Deploy, wait for model initialization, then confirm `GET /health` responds and open `/docs`.
+
+Compress each camera frame to under 4 MB. Enrollment submits multiple images in one request, so keep their combined multipart request below Vercel's 4.5 MB Hobby payload limit. The Vercel Hobby plan includes 4 active CPU-hours per month; CPU-based recognition is suitable for a small course demo, not sustained traffic. Supabase Free includes a 500 MB Postgres database and may pause projects after a week of low activity; restore it from the dashboard before a later demo if needed.
 
 ## API
 

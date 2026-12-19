@@ -24,7 +24,6 @@ from detector_recognizer import (
     ModelInitializationError,
     RecognitionStatus,
 )
-from hardware import HardwareController
 from liveness import LivenessDetector, LivenessInitializationError
 from quality import QualityChecker, QualityStatus, TemporaryFaceDetector
 
@@ -38,7 +37,6 @@ INTERNAL_MODULES: tuple[str, ...] = (
     "liveness",
     "challenge",
     "database",
-    "hardware",
     "enroll",
     "evaluate",
 )
@@ -49,7 +47,6 @@ EXTERNAL_DEPENDENCIES: tuple[tuple[str, str], ...] = (
     ("insightface", "insightface"),
     ("onnxruntime", "onnxruntime"),
     ("mediapipe", "mediapipe"),
-    ("serial", "pyserial"),
 )
 
 
@@ -73,7 +70,7 @@ class PipelineFrameOutput:
 
 
 class AttendanceSessionRunner:
-    """Coordinates recognition, randomized liveness, re-verification, DB, and ESP32."""
+    """Coordinates recognition, randomized liveness, re-verification, and DB."""
 
     def __init__(
         self,
@@ -81,7 +78,6 @@ class AttendanceSessionRunner:
         db: DatabaseManager,
         recognizer: FaceDetectorRecognizer,
         liveness_detector: LivenessDetector,
-        hardware: HardwareController,
         config: AppConfig = DEFAULT_CONFIG,
         cooldown_sec: float = 2.5,
     ) -> None:
@@ -89,7 +85,6 @@ class AttendanceSessionRunner:
         self.db = db
         self.recognizer = recognizer
         self.liveness_detector = liveness_detector
-        self.hardware = hardware
         self.config = config
         self.cooldown_sec = cooldown_sec
 
@@ -211,7 +206,6 @@ class AttendanceSessionRunner:
                 self._active_student_id,
                 reverify.reason,
             )
-            self.hardware.send_fail()
             return self._enter_cooldown(f"FAIL: {reverify.reason}", (0, 0, 255))
 
         if ch_status.state in (ChallengeState.FAILED, ChallengeState.TIMEOUT):
@@ -220,7 +214,6 @@ class AttendanceSessionRunner:
                 self._active_student_id,
                 ch_status.message,
             )
-            self.hardware.send_fail()
             return self._enter_cooldown(f"FAIL: {ch_status.message}", (0, 0, 255))
 
         if ch_status.state == ChallengeState.SUCCESS:
@@ -229,7 +222,6 @@ class AttendanceSessionRunner:
                 session_id=self.session_id,
                 liveness_result="PASS",
             )
-            self.hardware.send_ok()
             if recorded:
                 msg = f"PASS: Attendance marked for {self._active_student_name} ({self._active_student_id})"
             else:
@@ -247,6 +239,72 @@ class AttendanceSessionRunner:
             boxes=[],
         )
 
+    def export_state(self) -> dict[str, object]:
+        """Return JSON-safe workflow state so serverless requests can resume on any instance."""
+        ch = self.challenge
+        return {
+            "saved_at": time.time(),
+            "stage": self.stage.value,
+            "active_student_id": self._active_student_id,
+            "active_student_name": self._active_student_name,
+            "verifier_candidate_id": self.verifier._candidate_id,
+            "verifier_streak": self.verifier._streak,
+            "challenge": {
+                "state": ch.state.value,
+                "sequence": [item.value for item in ch._sequence],
+                "step_index": ch._step_index,
+                "step_elapsed": max(0.0, ch._time_fn() - ch._step_start_time),
+                "action_hold_count": ch._action_hold_count,
+                "wrong_hold_count": ch._wrong_hold_count,
+                "center_hold_count": ch._center_hold_count,
+                "face_lost_count": ch._face_lost_count,
+                "failure_reason": ch._failure_reason,
+            },
+            "reverifier": None if self._reverifier is None else {
+                "frame_count": self._reverifier._frame_count,
+                "consecutive_failures": self._reverifier._consecutive_failures,
+            },
+            "cooldown_remaining": max(0.0, self._cooldown_until - time.monotonic()),
+            "cooldown_text": self._cooldown_text,
+            "cooldown_color": list(self._cooldown_color),
+        }
+
+    def restore_state(self, state: dict[str, object]) -> None:
+        """Restore a prior JSON-safe workflow state after constructing fresh runtime models."""
+        elapsed_since_save = max(0.0, time.time() - float(state.get("saved_at", time.time())))
+        self.stage = AppStage(str(state["stage"]))
+        self._active_student_id = state.get("active_student_id")  # type: ignore[assignment]
+        self._active_student_name = state.get("active_student_name")  # type: ignore[assignment]
+        self.verifier._candidate_id = state.get("verifier_candidate_id")  # type: ignore[assignment]
+        self.verifier._streak = int(state.get("verifier_streak", 0))
+        challenge = state.get("challenge", {})
+        if isinstance(challenge, dict):
+            from challenge import ChallengeAction
+            self.challenge.state = ChallengeState(str(challenge.get("state", "IDLE")))
+            self.challenge._sequence = [ChallengeAction(item) for item in challenge.get("sequence", [])]
+            self.challenge._step_index = int(challenge.get("step_index", 0))
+            self.challenge._step_start_time = self.challenge._time_fn() - float(challenge.get("step_elapsed", 0.0)) - elapsed_since_save
+            self.challenge._action_hold_count = int(challenge.get("action_hold_count", 0))
+            self.challenge._wrong_hold_count = int(challenge.get("wrong_hold_count", 0))
+            self.challenge._center_hold_count = int(challenge.get("center_hold_count", 0))
+            self.challenge._face_lost_count = int(challenge.get("face_lost_count", 0))
+            self.challenge._failure_reason = str(challenge.get("failure_reason", ""))
+        self._cooldown_until = time.monotonic() + max(0.0, float(state.get("cooldown_remaining", 0.0)) - elapsed_since_save)
+        self._cooldown_text = str(state.get("cooldown_text", ""))
+        color = state.get("cooldown_color", [0, 200, 0])
+        self._cooldown_color = tuple(int(c) for c in color)  # type: ignore[arg-type,assignment]
+        reverify_state = state.get("reverifier")
+        if self._active_student_id and isinstance(reverify_state, dict):
+            self._reverifier = IdentityReverifier(
+                expected_student_id=self._active_student_id,
+                recognizer=self.recognizer,
+                enrolled_embeddings=self.enrolled,
+                interval_frames=self.config.recognition.reverify_interval_frames,
+                max_failures=self.config.recognition.reverify_max_failures,
+            )
+            self._reverifier._frame_count = int(reverify_state.get("frame_count", 0))
+            self._reverifier._consecutive_failures = int(reverify_state.get("consecutive_failures", 0))
+
 
 def run_health_check() -> bool:
     """Verify Python version, local directories, internal modules, and external dependencies."""
@@ -254,9 +312,9 @@ def run_health_check() -> bool:
 
     py_ver = sys.version_info
     logger.info("Python version: %d.%d.%d", py_ver.major, py_ver.minor, py_ver.micro)
-    if (py_ver.major, py_ver.minor) not in ((3, 10), (3, 11)):
+    if (py_ver.major, py_ver.minor) not in ((3, 10), (3, 11), (3, 12)):
         logger.warning(
-            "Recommended Python version is 3.10 or 3.11; currently running %d.%d.",
+            "Recommended Python version is 3.10, 3.11, or 3.12; currently running %d.%d.",
             py_ver.major,
             py_ver.minor,
         )
@@ -420,21 +478,18 @@ def run_attendance_app(session_id: str) -> int:
     db = DatabaseManager()
     recognizer = FaceDetectorRecognizer(DEFAULT_CONFIG.recognition)
     liveness_detector = LivenessDetector(DEFAULT_CONFIG.liveness)
-    hardware = HardwareController(DEFAULT_CONFIG.hardware)
 
     try:
         db.connect()
         db.initialize_schema()
         recognizer.initialize()
         liveness_detector.initialize()
-        hardware.connect()
 
         runner = AttendanceSessionRunner(
             session_id=session_id,
             db=db,
             recognizer=recognizer,
             liveness_detector=liveness_detector,
-            hardware=hardware,
             config=DEFAULT_CONFIG,
         )
 
@@ -448,8 +503,7 @@ def run_attendance_app(session_id: str) -> int:
                 for x1, y1, x2, y2 in out.boxes:
                     cv2.rectangle(display, (x1, y1), (x2, y2), out.color_bgr, 2)
 
-                hw_state = "ESP32: CONNECTED" if hardware.is_connected else "ESP32: DISCONNECTED"
-                cv2.putText(display, f"SmartAttend AI | Session: {session_id} | {hw_state}", (10, 25), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 255, 0), 1)
+                cv2.putText(display, f"SmartAttend AI | Session: {session_id}", (10, 25), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 255, 0), 1)
                 cv2.putText(display, out.status_text, (10, 55), cv2.FONT_HERSHEY_SIMPLEX, 0.6, out.color_bgr, 2)
                 cv2.putText(display, out.sub_text, (10, 85), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (255, 255, 255), 2)
 
@@ -470,7 +524,6 @@ def run_attendance_app(session_id: str) -> int:
     finally:
         cv2.destroyAllWindows()
         liveness_detector.close()
-        hardware.disconnect()
         db.close()
 
     return 0

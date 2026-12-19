@@ -63,15 +63,6 @@ class LivenessConfig:
 
 
 @dataclass(frozen=True)
-class HardwareConfig:
-    """ESP32 serial communication configuration."""
-
-    serial_port: str = "COM3"
-    baud_rate: int = 115200
-    timeout_sec: float = 1.0
-
-
-@dataclass(frozen=True)
 class EnrollmentConfig:
     """Student enrollment capture configuration."""
 
@@ -91,7 +82,6 @@ class AppConfig:
     quality: QualityConfig = QualityConfig()
     recognition: RecognitionConfig = RecognitionConfig()
     liveness: LivenessConfig = LivenessConfig()
-    hardware: HardwareConfig = HardwareConfig()
     enrollment: EnrollmentConfig = EnrollmentConfig()
 
 

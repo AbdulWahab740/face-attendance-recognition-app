@@ -107,6 +107,15 @@ class DatabaseManager:
                 )
                 conn.execute(
                     """
+                    CREATE TABLE IF NOT EXISTS attendance_sessions (
+                        session_id TEXT PRIMARY KEY,
+                        state_json TEXT NOT NULL,
+                        updated_at TEXT NOT NULL
+                    );
+                    """
+                )
+                conn.execute(
+                    """
                     CREATE TABLE IF NOT EXISTS embeddings (
                         id INTEGER PRIMARY KEY AUTOINCREMENT,
                         student_id TEXT NOT NULL,
@@ -343,3 +352,33 @@ class DatabaseManager:
             )
             for row in rows
         ]
+
+    def get_session_state(self, session_id: str) -> dict | None:
+        conn = self._require_conn()
+        row = conn.execute(
+            "SELECT state_json FROM attendance_sessions WHERE session_id = ?;",
+            (session_id.strip(),),
+        ).fetchone()
+        if row is None:
+            return None
+        import json
+        return json.loads(str(row["state_json"]))
+
+    def save_session_state(self, session_id: str, state: dict) -> None:
+        import json
+        conn = self._require_conn()
+        try:
+            with conn:
+                conn.execute(
+                    """INSERT INTO attendance_sessions (session_id, state_json, updated_at)
+                    VALUES (?, ?, ?) ON CONFLICT(session_id) DO UPDATE SET
+                    state_json = excluded.state_json, updated_at = excluded.updated_at;""",
+                    (session_id.strip(), json.dumps(state), _utc_now_iso()),
+                )
+        except sqlite3.Error as exc:
+            raise DatabaseError(f"Failed to save attendance session: {exc}") from exc
+
+    def delete_session_state(self, session_id: str) -> None:
+        conn = self._require_conn()
+        with conn:
+            conn.execute("DELETE FROM attendance_sessions WHERE session_id = ?;", (session_id.strip(),))

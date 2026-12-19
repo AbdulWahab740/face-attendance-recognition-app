@@ -4,6 +4,8 @@ __pycache__/
 *$py.class
 .venv/
 venv/
+.venv*/
+face_env*/
 .pytest_cache/
 
 # Local runtime data (SQLite database, embeddings, downloaded models)
@@ -13,6 +15,7 @@ data/*.sqlite*
 data/*.npy
 data/models/*.task
 data/models/*.onnx
+!data/models/face_landmarker.task
 
 # InsightFace cache if placed locally
 .insightface/

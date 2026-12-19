@@ -8,6 +8,8 @@ academic prototype use only.
 from __future__ import annotations
 
 import logging
+import os
+from pathlib import Path
 from dataclasses import dataclass
 from enum import Enum
 from typing import Any, Mapping, Sequence
@@ -122,6 +124,10 @@ class FaceDetectorRecognizer:
             )
             app = FaceAnalysis(
                 name=self.config.model_name,
+                root=os.getenv(
+                    "INSIGHTFACE_HOME",
+                    "/tmp/.insightface" if os.getenv("VERCEL") else str(Path.home() / ".insightface"),
+                ),
                 providers=list(self.config.onnx_providers),
                 allowed_modules=["detection", "recognition"],
             )
