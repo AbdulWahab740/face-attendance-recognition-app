@@ -15,11 +15,13 @@ uvicorn api:app --host 0.0.0.0 --port 8000
 
 For a temporary camera demo, open `http://127.0.0.1:8000/demo`. Allow camera access, register a student with at least three captured samples, then click **Capture image & mark attendance** for a one-photo identity check. This test shortcut skips active liveness and stores the result as `DEMO_CAPTURE`; the full multi-frame liveness endpoint remains available for the mobile flow. The browser camera works on `localhost` or an HTTPS URL.
 
-The server initializes InsightFace and MediaPipe models at startup. The `data/models/face_landmarker.task` asset is included in this project. Open `http://localhost:8000/docs` for interactive API documentation. For phone testing, use the computer's LAN IP instead of `localhost` and allow port 8000 through the local firewall.
+Local development initializes InsightFace and MediaPipe at startup. The `data/models/face_landmarker.task` asset is included in this project. Open `http://localhost:8000/docs` for interactive API documentation. For phone testing, use the computer's LAN IP instead of `localhost` and allow port 8000 through the local firewall.
 
 ## Deploy to Vercel Hobby with Supabase
 
-Vercel's filesystem and function memory are temporary, so the deployed app uses Supabase Postgres for students, embeddings, attendance, and in-progress liveness state. SQLite remains the local-development default.
+Vercel's filesystem and function memory are temporary, so the deployed app uses Supabase Postgres for students, embeddings, attendance, and session state. SQLite remains the local-development default.
+
+On Vercel, MediaPipe liveness is unavailable because the serverless runtime does not provide `libEGL.so.1`. The service starts without liveness so the temporary `/demo` one-photo recognition flow works; `POST /attendance/{session_id}/frame` returns `503` there. Local deployments retain the full liveness flow.
 
 1. Create a Supabase project and run [`supabase_schema.sql`](supabase_schema.sql) once in its SQL Editor.
 2. In Vercel, import the GitHub repository and deploy from the project root. The Python entrypoint and runtime are set in `pyproject.toml`; `vercel.json` sets the Hobby maximum function duration and excludes local/test files.
@@ -27,6 +29,7 @@ Vercel's filesystem and function memory are temporary, so the deployed app uses 
 
    - `SUPABASE_URL` — Project URL from Supabase API settings.
    - `SUPABASE_SERVICE_ROLE_KEY` — server-only service role key. Never put this key in the mobile app.
+   - `ENABLE_DEMO_CAPTURE=true` enables the temporary one-photo attendance demo on Vercel.
 
 4. Deploy, wait for model initialization, then confirm `GET /health` responds and open `/docs`.
 

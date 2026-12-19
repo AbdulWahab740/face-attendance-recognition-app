@@ -7,6 +7,7 @@ frames; inference and attendance persistence remain on this server.
 from __future__ import annotations
 
 from contextlib import asynccontextmanager
+import logging
 import os
 from pathlib import Path
 from typing import Annotated
@@ -23,6 +24,8 @@ from detector_recognizer import FaceDetectorRecognizer, ModelInitializationError
 from liveness import LivenessDetector, LivenessInitializationError
 from main import AttendanceSessionRunner
 from quality import QualityChecker
+
+logger = logging.getLogger(__name__)
 
 
 class StudentIn(BaseModel):
@@ -76,13 +79,22 @@ async def lifespan(app: FastAPI):
     liveness = LivenessDetector(DEFAULT_CONFIG.liveness)
     try:
         recognizer.initialize()
-        liveness.initialize()
+        try:
+            liveness.initialize()
+        except LivenessInitializationError as exc:
+            if not os.getenv("VERCEL"):
+                raise
+            # Vercel's serverless runtime does not include MediaPipe's libEGL
+            # system dependency. The temporary one-photo demo does not need it.
+            logger.warning("Liveness is unavailable in this Vercel deployment: %s", exc)
+            liveness = None
         app.state.db = db
         app.state.recognizer = recognizer
         app.state.liveness = liveness
         yield
     finally:
-        liveness.close()
+        if liveness is not None:
+            liveness.close()
         db.close()
 
 
@@ -121,7 +133,12 @@ async def _read_image(image: UploadFile) -> np.ndarray:
 
 @app.get("/health")
 async def health():
-    return {"status": "ok", "recognition_model": "ready", "liveness_model": "ready"}
+    liveness = getattr(app.state, "liveness", None)
+    return {
+        "status": "ok",
+        "recognition_model": "ready",
+        "liveness_model": "ready" if liveness and liveness.is_initialized else "unavailable",
+    }
 
 
 @app.get("/students", response_model=list[StudentOut])
@@ -203,6 +220,12 @@ async def demo_capture_attendance(
 
 @app.post("/attendance/{session_id}/frame", response_model=FrameOut)
 async def process_attendance_frame(session_id: str, image: Annotated[UploadFile, File()]):
+    liveness = getattr(app.state, "liveness", None)
+    if liveness is None or not liveness.is_initialized:
+        raise HTTPException(
+            503,
+            "Liveness checks are unavailable on this deployment. Use the temporary one-photo demo flow.",
+        )
     clean_session = session_id.strip()
     if not clean_session or len(clean_session) > 100:
         raise HTTPException(422, "Session ID must be between 1 and 100 characters.")
@@ -211,7 +234,7 @@ async def process_attendance_frame(session_id: str, image: Annotated[UploadFile,
         session_id=clean_session,
         db=_db(),
         recognizer=app.state.recognizer,
-        liveness_detector=app.state.liveness,
+        liveness_detector=liveness,
         config=DEFAULT_CONFIG,
     )
     saved_state = _db().get_session_state(clean_session)
