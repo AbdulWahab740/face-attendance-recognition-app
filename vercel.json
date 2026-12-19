@@ -3,7 +3,7 @@
   "functions": {
     "api.py": {
       "maxDuration": 300,
-      "includeFiles": "{demo.html,data/models/face_landmarker.task,**/*.pyi}",
+      "includeFiles": "{demo.html,data/models/face_landmarker.task}",
       "excludeFiles": "{tests/**,__pycache__/**,.pytest_cache/**,face_env*/**,.venv*/**,data/*.db,data/*.db-*,data/*.sqlite*,*.docx}"
     }
   }

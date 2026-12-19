@@ -25,6 +25,35 @@ class ModelInitializationError(RuntimeError):
     """Raised when InsightFace cannot be imported, downloaded, or initialized."""
 
 
+def _prepare_vercel_scikit_image_compat() -> None:
+    """Avoid scikit-image's type-stub loader when Vercel omits ``.pyi`` files.
+
+    InsightFace's face alignment code only needs ``transform`` and its
+    ``SimilarityTransform`` class. Vercel's Python bundle currently strips the
+    stub files that scikit-image's lazy loader expects at runtime, so register
+    those two exports directly before importing InsightFace.
+    """
+    if not os.getenv("VERCEL"):
+        return
+
+    import lazy_loader
+
+    attach_stub = lazy_loader.attach_stub
+
+    def attach_stub_without_skimage_types(package_name: str, filename: str):
+        if package_name == "skimage":
+            return lazy_loader.attach(package_name, ["transform"])
+        if package_name == "skimage.transform":
+            return lazy_loader.attach(
+                package_name,
+                [],
+                {"_geometric": ["SimilarityTransform"]},
+            )
+        return attach_stub(package_name, filename)
+
+    lazy_loader.attach_stub = attach_stub_without_skimage_types
+
+
 class RecognitionStatus(str, Enum):
     """Clear status messages for the identity-verification stage."""
 
@@ -109,6 +138,7 @@ class FaceDetectorRecognizer:
             return
 
         try:
+            _prepare_vercel_scikit_image_compat()
             from insightface.app import FaceAnalysis
         except ImportError as exc:
             raise ModelInitializationError(
