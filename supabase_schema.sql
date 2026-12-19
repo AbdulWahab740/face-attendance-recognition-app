@@ -21,7 +21,7 @@ create table if not exists public.attendance (
     student_id text not null references public.students(id) on delete cascade,
     session_id text not null,
     timestamp timestamptz not null default now(),
-    liveness_result text not null check (liveness_result = 'PASS'),
+    liveness_result text not null,
     unique (student_id, session_id)
 );
 
@@ -39,3 +39,7 @@ alter table public.students enable row level security;
 alter table public.embeddings enable row level security;
 alter table public.attendance enable row level security;
 alter table public.attendance_sessions enable row level security;
+
+alter table public.attendance drop constraint if exists attendance_liveness_result_check;
+alter table public.attendance add constraint attendance_liveness_result_check
+    check (liveness_result in ('PASS', 'DEMO_CAPTURE'));

@@ -1,0 +1,192 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Face Attendance Demo</title>
+<style>
+:root{color-scheme:dark;--bg:#0b1020;--panel:#131b2e;--line:#293651;--muted:#9aabc4;--accent:#4ce0b3;--blue:#75a7ff;--bad:#ff7777}
+*{box-sizing:border-box}body{margin:0;background:radial-gradient(ellipse at top,#172844,#0b1020 55%);color:#edf4ff;font:15px/1.5 system-ui,-apple-system,Segoe UI,sans-serif}
+main{max-width:1120px;margin:0 auto;padding:28px 20px 60px}.top{display:flex;justify-content:space-between;align-items:center;gap:16px;margin-bottom:22px}
+h1{font-size:25px;margin:0;letter-spacing:-.03em}.sub{color:var(--muted);margin-top:5px}.pill{border:1px solid var(--line);border-radius:99px;padding:7px 12px;color:var(--muted);white-space:nowrap}
+.layout{display:grid;grid-template-columns:minmax(0,1.25fr) minmax(310px,.75fr);gap:18px}.card{background:color-mix(in srgb,var(--panel) 94%,transparent);border:1px solid var(--line);border-radius:18px;padding:18px;box-shadow:0 16px 42px #0002}
+h2{font-size:17px;margin:0 0 12px}video{display:block;width:100%;aspect-ratio:4/3;object-fit:cover;background:#05080f;border-radius:13px;transform:scaleX(-1)}
+.cam-head{display:flex;justify-content:space-between;align-items:center;margin-bottom:12px}.cam-controls{display:flex;flex-wrap:wrap;gap:9px;margin-top:13px}
+button{background:#243450;color:#edf4ff;border:1px solid #344765;border-radius:10px;padding:9px 13px;font:inherit;cursor:pointer}button:hover{filter:brightness(1.15)}button:disabled{opacity:.45;cursor:wait}.primary{background:#087c67;border-color:#15977f}.soft{background:#18233a}.danger{color:#ffadad}
+input{width:100%;background:#0d1526;border:1px solid var(--line);border-radius:9px;padding:10px;color:#eef4ff;font:inherit;margin:5px 0 11px}
+label{font-size:13px;color:#bdcbe0}.right{display:grid;gap:18px;align-content:start}.line{height:1px;background:var(--line);margin:15px 0}
+.note,.muted{color:var(--muted);font-size:13px}.status{min-height:74px;padding:12px;border-radius:11px;background:#0d1526;border:1px solid var(--line);white-space:pre-wrap}
+.status.good{border-color:#168d72;color:#b2ffe7}.status.bad{border-color:#a04452;color:#ffc2c2}.samples{display:flex;gap:7px;flex-wrap:wrap;margin:9px 0}.sample{padding:5px 9px;border:1px solid var(--line);border-radius:8px;color:var(--muted);font-size:12px}
+table{width:100%;border-collapse:collapse;font-size:13px}th,td{text-align:left;padding:8px 5px;border-bottom:1px solid var(--line);vertical-align:top}th{color:var(--muted);font-weight:500}
+.list{max-height:230px;overflow:auto}.student{display:flex;justify-content:space-between;align-items:center;gap:8px;border-bottom:1px solid var(--line);padding:8px 0}.student button{padding:4px 8px;font-size:12px}
+@media(max-width:800px){main{padding:18px 12px}.layout{grid-template-columns:1fr}.top{align-items:flex-start;flex-direction:column}h1{font-size:22px}}
+</style>
+</head>
+<body>
+<main>
+  <header class="top">
+    <div><h1>Face Attendance <span style="color:var(--accent)">Demo</span></h1><div class="sub">Temporary local camera UI · registration, recognition, and liveness</div></div>
+    <div class="pill" id="cameraState">Camera is off</div>
+  </header>
+  <div class="layout">
+    <section class="card">
+      <div class="cam-head"><h2>Camera</h2><span class="muted">Keep one face centered and well lit</span></div>
+      <video id="video" autoplay playsinline muted></video>
+      <canvas id="canvas" hidden></canvas>
+      <div class="cam-controls">
+        <button class="primary" id="startCamera">Start camera</button>
+        <button class="soft" id="stopCamera" disabled>Stop camera</button>
+      </div>
+      <div class="line"></div>
+      <h2>Quick attendance capture</h2>
+      <label for="sessionId">Class/session ID</label>
+      <input id="sessionId" value="DEMO-SESSION-01" maxlength="100">
+      <div class="note">Takes one photo and checks identity only. This demo shortcut skips the liveness challenge; records are labeled DEMO_CAPTURE.</div>
+      <div class="cam-controls"><button class="primary" id="captureAttendance" disabled>Capture image &amp; mark attendance</button></div>
+      <div class="line"></div>
+      <div id="attendanceStatus" class="status">Start the camera, then begin attendance.</div>
+    </section>
+    <aside class="right">
+      <section class="card">
+        <h2>Register a student</h2>
+        <label for="studentId">Student ID</label>
+        <input id="studentId" placeholder="e.g. STU-001" maxlength="100">
+        <label for="studentName">Student name</label>
+        <input id="studentName" placeholder="e.g. Ayesha Khan" maxlength="200">
+        <div class="note">Capture 3–10 clear samples with slightly different head angles. Images are used to create embeddings; originals aren’t saved.</div>
+        <div class="samples" id="sampleList"><span class="sample">0 / 3 minimum captured</span></div>
+        <div class="cam-controls">
+          <button id="captureSample" disabled>Capture face sample</button>
+          <button class="primary" id="saveStudent" disabled>Save registration</button>
+          <button class="soft" id="clearSamples">Clear</button>
+        </div>
+        <div id="enrollStatus" class="status" style="margin-top:12px">Ready to enroll after the camera starts.</div>
+      </section>
+      <section class="card">
+        <div class="cam-head"><h2>Registered students</h2><button class="soft" id="refreshStudents">Refresh</button></div>
+        <div id="students" class="list muted">Loading…</div>
+      </section>
+      <section class="card">
+        <div class="cam-head"><h2>Session attendance</h2><button class="soft" id="refreshAttendance">Refresh</button></div>
+        <div class="list"><table><thead><tr><th>Student</th><th>Time</th><th>Result</th></tr></thead><tbody id="attendanceRows"><tr><td colspan="3" class="muted">No records loaded.</td></tr></tbody></table></div>
+      </section>
+    </aside>
+  </div>
+</main>
+<script>
+const $=id=>document.getElementById(id);
+const video=$("video"), canvas=$("canvas"), ctx=canvas.getContext("2d");
+let stream=null, samples=[], attendanceRunning=false;
+function setStatus(id,text,kind=""){const el=$(id);el.textContent=text;el.className="status "+kind}
+function sessionId(){return $("sessionId").value.trim()}
+function updateControls(){
+  const on=!!stream;
+  $("startCamera").disabled=on; $("stopCamera").disabled=!on;
+  $("captureSample").disabled=!on||attendanceRunning;
+  $("captureAttendance").disabled=!on||attendanceRunning;
+  $("saveStudent").disabled=samples.length<3||attendanceRunning;
+  $("cameraState").textContent=attendanceRunning?"Attendance is running":on?"Camera is on":"Camera is off";
+}
+function renderSamples(){
+  $("sampleList").innerHTML=samples.length
+    ? samples.map((_,i)=>'<span class="sample">Sample '+(i+1)+' ✓</span>').join("")
+    : '<span class="sample">0 / 3 minimum captured</span>';
+  $("saveStudent").disabled=samples.length<3;
+}
+async function startCamera(){
+  try{
+    stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:"user",width:{ideal:640},height:{ideal:480}},audio:false});
+    video.srcObject=stream;
+    await video.play();
+    updateControls();
+    setStatus("enrollStatus","Camera ready. Enter a student ID and name, then capture at least 3 samples.");
+    setStatus("attendanceStatus","Camera ready. Enter a session ID, then capture one image to test attendance.");
+  }catch(e){setStatus("attendanceStatus","Could not open camera: "+e.message+"\nAllow camera permission and use localhost or HTTPS.","bad")}
+}
+function stopCamera(){
+  attendanceRunning=false;
+  if(stream){stream.getTracks().forEach(t=>t.stop());stream=null}
+  video.srcObject=null; updateControls();
+}
+function snapshot(){
+  if(!stream||!video.videoWidth)throw Error("Camera is not ready.");
+  canvas.width=Math.min(video.videoWidth,960);
+  canvas.height=Math.round(canvas.width*video.videoHeight/video.videoWidth);
+  ctx.save();ctx.translate(canvas.width,0);ctx.scale(-1,1);ctx.drawImage(video,0,0,canvas.width,canvas.height);ctx.restore();
+  return new Promise((resolve,reject)=>canvas.toBlob(b=>b?resolve(b):reject(Error("Could not capture image.")),"image/jpeg",0.78));
+}
+$("startCamera").onclick=startCamera;
+$("stopCamera").onclick=stopCamera;
+$("captureSample").onclick=async()=>{
+  try{
+    if(samples.length>=10)throw Error("Maximum of 10 samples captured.");
+    samples.push(await snapshot());renderSamples();
+    setStatus("enrollStatus","Captured sample "+samples.length+". Change your angle slightly and capture another.");
+    updateControls();
+  }catch(e){setStatus("enrollStatus",e.message,"bad")}
+};
+$("clearSamples").onclick=()=>{samples=[];renderSamples();updateControls();setStatus("enrollStatus","Captured samples cleared.")};
+$("saveStudent").onclick=async()=>{
+  const id=$("studentId").value.trim(),name=$("studentName").value.trim();
+  if(!id||!name){setStatus("enrollStatus","Enter both student ID and name.","bad");return}
+  if(samples.length<3){setStatus("enrollStatus","Capture at least 3 samples first.","bad");return}
+  const form=new FormData();form.append("student_id",id);form.append("name",name);
+  samples.forEach((b,i)=>form.append("images",b,"sample-"+(i+1)+".jpg"));
+  $("saveStudent").disabled=true;setStatus("enrollStatus","Checking image quality and saving face embeddings…");
+  try{
+    const res=await fetch("/students",{method:"POST",body:form}),data=await res.json();
+    if(!res.ok)throw Error(data.detail||"Enrollment failed.");
+    setStatus("enrollStatus","Registered "+data.name+" ("+data.student_id+"). You can test attendance now.","good");
+    samples=[];$("studentId").value="";$("studentName").value="";renderSamples();
+    await refreshStudents();
+  }catch(e){setStatus("enrollStatus",e.message,"bad")}
+  finally{updateControls()}
+};
+async function refreshStudents(){
+  try{
+    const res=await fetch("/students"),rows=await res.json();if(!res.ok)throw Error(rows.detail||"Could not load students.");
+    $("students").className="list";
+    $("students").innerHTML=rows.length?rows.map(s=>'<div class="student"><span><b>'+escapeHtml(s.name)+'</b><br><small class="muted">'+escapeHtml(s.student_id)+'</small></span><button class="danger" data-delete="'+encodeURIComponent(s.student_id)+'">Delete</button></div>').join(""):'<span class="muted">No students registered yet.</span>';
+    $("students").querySelectorAll("[data-delete]").forEach(b=>b.onclick=()=>deleteStudent(decodeURIComponent(b.dataset.delete)));
+  }catch(e){$("students").textContent=e.message}
+}
+async function deleteStudent(id){
+  if(!confirm("Delete student "+id+" and their attendance history?"))return;
+  const res=await fetch("/students/"+encodeURIComponent(id),{method:"DELETE"});
+  if(!res.ok){const d=await res.json();alert(d.detail||"Delete failed.");return}
+  await refreshStudents();await refreshAttendance();
+}
+function escapeHtml(s){return String(s).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]))}
+async function refreshAttendance(){
+  const tbody=$("attendanceRows"),sid=sessionId();
+  try{
+    const res=await fetch("/attendance?session_id="+encodeURIComponent(sid)),rows=await res.json();if(!res.ok)throw Error(rows.detail||"Could not load attendance.");
+    tbody.innerHTML=rows.length?rows.map(r=>'<tr><td>'+escapeHtml(r.student_id)+'</td><td>'+escapeHtml(new Date(r.timestamp).toLocaleTimeString())+'</td><td>'+escapeHtml(r.liveness_result)+'</td></tr>').join(""):'<tr><td colspan="3" class="muted">No attendance for this session.</td></tr>';
+  }catch(e){tbody.innerHTML='<tr><td colspan="3" class="danger">'+escapeHtml(e.message)+'</td></tr>'}
+}
+async function captureAttendance(){
+  if(!sessionId()){setStatus("attendanceStatus","Enter a session ID.","bad");return}
+  attendanceRunning=true;updateControls();
+  setStatus("attendanceStatus","Capturing one image and checking the registered faces…");
+  try{
+    const blob=await snapshot(),form=new FormData();
+    form.append("session_id",sessionId());form.append("image",blob,"capture.jpg");
+    const res=await fetch("/demo/attendance/capture",{method:"POST",body:form});
+    const data=await res.json();if(!res.ok)throw Error(data.detail||"Capture failed.");
+    const text=data.status+"\n"+data.student_name+" ("+data.student_id+")\nSimilarity: "+Number(data.similarity).toFixed(3)+"\nResult type: "+data.liveness_result;
+    setStatus("attendanceStatus",text,data.status==="DEMO CAPTURE RECORDED"?"good":"");
+    await refreshAttendance();
+  }catch(e){setStatus("attendanceStatus",e.message,"bad")}
+  finally{
+    attendanceRunning=false;
+    updateControls();
+  }
+}
+$("captureAttendance").onclick=captureAttendance;
+$("refreshStudents").onclick=refreshStudents;
+$("refreshAttendance").onclick=refreshAttendance;
+$("sessionId").addEventListener("change",refreshAttendance);
+renderSamples();refreshStudents();refreshAttendance();updateControls();
+</script>
+</body>
+</html>

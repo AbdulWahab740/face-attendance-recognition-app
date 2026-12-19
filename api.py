@@ -8,13 +8,14 @@ from __future__ import annotations
 
 from contextlib import asynccontextmanager
 import os
+from pathlib import Path
 from typing import Annotated
 
 import cv2
 import numpy as np
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from pydantic import BaseModel, Field
-from starlette.responses import JSONResponse
+from starlette.responses import HTMLResponse, JSONResponse
 
 from config import DEFAULT_CONFIG, ensure_directories
 from database import DatabaseError, DatabaseManager, DuplicateStudentError
@@ -48,6 +49,15 @@ class FrameOut(BaseModel):
     instruction: str
 
 
+class DemoCaptureOut(BaseModel):
+    session_id: str
+    status: str
+    student_id: str
+    student_name: str
+    similarity: float
+    liveness_result: str
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     ensure_directories()
@@ -77,6 +87,15 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="Face Attendance Recognition API", version="1.0.0", lifespan=lifespan)
+
+
+@app.get("/demo", response_class=HTMLResponse, include_in_schema=False)
+async def demo_page():
+    """Temporary browser camera UI for enrollment and attendance demonstrations."""
+    page = Path(__file__).with_name("demo.html")
+    if not page.exists():
+        raise HTTPException(404, "The demo page is not present in this deployment.")
+    return HTMLResponse(page.read_text(encoding="utf-8"))
 
 
 def _db() -> DatabaseManager:
@@ -148,6 +167,38 @@ async def delete_student(student_id: str):
 @app.get("/attendance", response_model=list[AttendanceOut])
 async def attendance(session_id: str | None = None):
     return [AttendanceOut(**vars(r)) for r in _db().get_attendance(session_id)]
+
+
+@app.post("/demo/attendance/capture", response_model=DemoCaptureOut)
+async def demo_capture_attendance(
+    request: Request,
+    session_id: Annotated[str, Form(min_length=1, max_length=100)],
+    image: Annotated[UploadFile, File()],
+):
+    """One-photo recognition for the local demo UI; does not perform liveness checks."""
+    if os.getenv("VERCEL") and os.getenv("ENABLE_DEMO_CAPTURE", "").lower() != "true":
+        raise HTTPException(404, "One-photo demo attendance is disabled on this deployment.")
+    clean_session = session_id.strip()
+    frame = await _read_image(image)
+    faces = app.state.recognizer.get_all_faces(frame)
+    if len(faces) != 1:
+        raise HTTPException(422, "Capture must contain exactly one face.")
+    quality_result = QualityChecker(DEFAULT_CONFIG.quality).evaluate(frame, [faces[0].bbox])
+    if not quality_result.is_acceptable:
+        raise HTTPException(422, f"Image rejected: {quality_result.message}.")
+    match = app.state.recognizer.match_embedding(faces[0].embedding, _db().get_all_embeddings())
+    if not match.is_match or not match.student_id or not match.student_name:
+        raise HTTPException(422, f"No confident student match: {match.status} (score={match.score:.2f}).")
+    recorded = _db().record_attendance(match.student_id, clean_session, "DEMO_CAPTURE")
+    status = "DEMO CAPTURE RECORDED" if recorded else "ALREADY MARKED"
+    return DemoCaptureOut(
+        session_id=clean_session,
+        status=status,
+        student_id=match.student_id,
+        student_name=match.student_name,
+        similarity=match.score,
+        liveness_result="DEMO_CAPTURE",
+    )
 
 
 @app.post("/attendance/{session_id}/frame", response_model=FrameOut)

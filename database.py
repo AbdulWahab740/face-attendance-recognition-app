@@ -288,8 +288,8 @@ class DatabaseManager:
         clean_liveness = liveness_result.strip().upper()
         if not clean_id or not clean_session:
             raise ValueError("student_id and session_id cannot be empty.")
-        if clean_liveness != "PASS":
-            raise ValueError("Attendance can only be recorded when liveness_result is 'PASS'.")
+        if clean_liveness not in {"PASS", "DEMO_CAPTURE"}:
+            raise ValueError("Attendance requires a PASS result or the explicit DEMO_CAPTURE mode.")
 
         conn = self._require_conn()
         if not self.student_exists(clean_id):

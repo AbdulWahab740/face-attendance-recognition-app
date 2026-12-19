@@ -105,14 +105,15 @@ class SupabaseDatabaseManager:
         return bool(rows)
 
     def record_attendance(self, student_id: str, session_id: str, liveness_result: str) -> bool:
-        if liveness_result.strip().upper() != "PASS":
-            raise ValueError("Attendance can only be recorded after a liveness PASS.")
+        clean_result = liveness_result.strip().upper()
+        if clean_result not in {"PASS", "DEMO_CAPTURE"}:
+            raise ValueError("Attendance requires a PASS result or the explicit DEMO_CAPTURE mode.")
         if not self.student_exists(student_id):
             raise DatabaseError(f"Cannot record attendance: unknown student ID '{student_id}'.")
         try:
             self.client.table("attendance").insert({
                 "student_id": student_id.strip(), "session_id": session_id.strip(),
-                "timestamp": _now(), "liveness_result": "PASS",
+                "timestamp": _now(), "liveness_result": clean_result,
             }).execute()
             return True
         except Exception as exc:
