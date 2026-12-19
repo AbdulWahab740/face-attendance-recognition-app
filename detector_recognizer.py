@@ -171,7 +171,7 @@ class FaceDetectorRecognizer:
             self._initialized = False
             raise ModelInitializationError(
                 f"Failed to initialize InsightFace model '{self.config.model_name}': {exc}. "
-                "Ensure model files are available (first run downloads ~300 MB to ~/.insightface)."
+                "Ensure the model files can be downloaded and extracted under INSIGHTFACE_HOME."
             ) from exc
 
     def get_all_faces(self, frame: np.ndarray) -> list[FaceDetectionResult]:

@@ -38,7 +38,9 @@ class QualityConfig:
 class RecognitionConfig:
     """InsightFace recognition and voting configuration."""
 
-    model_name: str = "buffalo_l"
+    # Compact pack keeps Vercel's temporary model download/extraction within quota.
+    # Enrollment embeddings must be generated using this same pack.
+    model_name: str = "buffalo_sc"
     onnx_providers: tuple[str, ...] = ("CPUExecutionProvider",)
     similarity_threshold: float = 0.45
     second_best_margin: float = 0.08
