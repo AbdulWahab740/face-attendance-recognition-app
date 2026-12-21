@@ -7,6 +7,9 @@ venv/
 .venv*/
 face_env*/
 .pytest_cache/
+.env
+.env.*
+!.env.example
 
 # Local runtime data (SQLite database, embeddings, downloaded models)
 data/*.db

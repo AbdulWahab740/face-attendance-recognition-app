@@ -80,6 +80,7 @@ class AttendanceSessionRunner:
         liveness_detector: LivenessDetector,
         config: AppConfig = DEFAULT_CONFIG,
         cooldown_sec: float = 2.5,
+        expected_student_id: str | None = None,
     ) -> None:
         self.session_id = session_id
         self.db = db
@@ -88,7 +89,12 @@ class AttendanceSessionRunner:
         self.config = config
         self.cooldown_sec = cooldown_sec
 
-        self.enrolled = self.db.get_all_embeddings()
+        all_enrolled = self.db.get_all_embeddings()
+        self.enrolled = (
+            {expected_student_id: all_enrolled[expected_student_id]}
+            if expected_student_id in all_enrolled
+            else ({} if expected_student_id is not None else all_enrolled)
+        )
         self.quality_checker = QualityChecker(config.quality)
         self.verifier = IdentityVerifier(config.recognition.consecutive_votes_required)
         self.challenge = LivenessChallenge(config.liveness)

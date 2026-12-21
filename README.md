@@ -23,12 +23,14 @@ Vercel's filesystem and function memory are temporary, so the deployed app uses 
 
 On Vercel, MediaPipe liveness is unavailable because the serverless runtime does not provide `libEGL.so.1`. The service starts without liveness so the temporary `/demo` one-photo recognition flow works; `POST /attendance/{session_id}/frame` returns `503` there. Local deployments retain the full liveness flow.
 
-1. Create a Supabase project and run [`supabase_schema.sql`](supabase_schema.sql) once in its SQL Editor.
+1. Create a Supabase project and run [`supabase_schema.sql`](supabase_schema.sql) in its SQL Editor. Re-run the updated script when adding authentication; it creates the `app_accounts` table and retains existing student/attendance rows. Old student records have no login accounts and need admin deletion/re-enrollment under `buffalo_sc`; deleting a student also removes linked attendance history.
 2. In Vercel, import the GitHub repository and deploy from the project root. The Python entrypoint and runtime are set in `pyproject.toml`; `vercel.json` sets the Hobby maximum function duration and excludes local/test files.
 3. Add these Vercel environment variables for Production (and Preview if needed):
 
    - `SUPABASE_URL` — Project URL from Supabase API settings.
    - `SUPABASE_SERVICE_ROLE_KEY` — server-only service role key. Never put this key in the mobile app.
+   - `AUTH_SECRET` — random secret string with at least 32 characters, used to sign access tokens.
+   - `ADMIN_EMAIL` and `ADMIN_PASSWORD` — provisions the first admin account. Use a password with at least 12 characters.
    - `ENABLE_DEMO_CAPTURE=true` enables the temporary one-photo attendance demo on Vercel.
 
 4. Deploy, wait for model initialization, then confirm `GET /health` responds and open `/docs`.
@@ -38,11 +40,15 @@ Compress each camera frame to under 4 MB. Enrollment submits multiple images in 
 ## API
 
 - `GET /health` — backend/model readiness.
-- `GET /students` — list enrolled students.
-- `POST /students` — multipart form fields `student_id`, `name`, and 3–10 `images` (JPEG, PNG, or WebP) to enroll; only face embeddings are stored.
-- `DELETE /students/{student_id}` — remove a student and linked records.
-- `GET /attendance?session_id=...` — query attendance, optionally by session.
-- `POST /attendance/{session_id}/frame` — multipart `image` frame. Send frames continuously; the response includes `stage`, `status`, and the current liveness `instruction`.
+- `POST /auth/register` — student self-signup with multipart fields `student_id`, `name`, `email`, `password`, and 3–10 `images`; returns a bearer token.
+- `POST /auth/login` and `GET /auth/me` — login and identify the current role.
+- `GET /students`, `POST /students`, `DELETE /students/{student_id}` — admin-only student management. Student images are used to create embeddings and are not stored.
+- `GET /students/me` and `GET /students/me/attendance` — current student profile and own attendance only.
+- `GET /attendance?session_id=...` — admin-only attendance query, optionally by session.
+- `POST /demo/attendance/capture` — authenticated one-photo demo attendance (liveness skipped).
+- `POST /attendance/{session_id}/frame` — authenticated multi-frame flow on hosts where MediaPipe liveness is available.
 - `DELETE /attendance/{session_id}/state` — reset an in-progress in-memory verification flow.
 
-Attendance session state is in memory, so run one server process/worker for now. Student embeddings and attendance are stored in `data/smartattend.db`. The recognition model is intended for academic/non-commercial research use; check its license before deployment.
+Send the token from login/signup as `Authorization: Bearer <access_token>` on protected routes. Set `AUTH_SECRET` locally too; use `ADMIN_EMAIL` and `ADMIN_PASSWORD` to provision a local admin account.
+
+Student accounts, embeddings, and attendance are stored in the configured database (`data/smartattend.db` locally, Supabase on Vercel). Attendance-flow state is also persisted between frame requests. The recognition model is intended for academic/non-commercial research use; check its license before deployment.

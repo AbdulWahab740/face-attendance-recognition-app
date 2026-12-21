@@ -10,7 +10,7 @@ from typing import Sequence
 import numpy as np
 from supabase import Client, create_client
 
-from database import AttendanceRecord, DatabaseError, DuplicateStudentError, StudentRecord
+from database import AccountRecord, AttendanceRecord, DatabaseError, DuplicateStudentError, StudentRecord
 
 logger = logging.getLogger(__name__)
 
@@ -35,6 +35,31 @@ class SupabaseDatabaseManager:
     def initialize_schema(self) -> None:
         # Tables are created once by running supabase_schema.sql in the Supabase SQL editor.
         self.client.table("students").select("id").limit(1).execute()
+        self.client.table("app_accounts").select("email").limit(1).execute()
+
+    def get_account(self, email: str) -> AccountRecord | None:
+        rows = self.client.table("app_accounts").select(
+            "email,password_hash,role,student_id"
+        ).eq("email", email.strip().casefold()).limit(1).execute().data
+        if not rows:
+            return None
+        row = rows[0]
+        return AccountRecord(str(row["email"]), str(row["password_hash"]), str(row["role"]), row.get("student_id"))
+
+    def create_account(self, email: str, password_hash: str, role: str, student_id: str | None = None) -> None:
+        if role not in {"admin", "student"} or (role == "student") != (student_id is not None):
+            raise ValueError("Invalid account role or student link.")
+        try:
+            self.client.table("app_accounts").insert({
+                "email": email.strip().casefold(),
+                "password_hash": password_hash,
+                "role": role,
+                "student_id": student_id,
+            }).execute()
+        except Exception as exc:
+            if "23505" in str(exc):
+                raise DuplicateStudentError("An account already exists for this email or student ID.") from exc
+            raise DatabaseError(f"Failed to create account: {exc}") from exc
 
     def student_exists(self, student_id: str) -> bool:
         rows = self.client.table("students").select("id").eq("id", student_id.strip()).limit(1).execute().data
@@ -123,6 +148,15 @@ class SupabaseDatabaseManager:
 
     def get_attendance(self, session_id: str | None = None) -> list[AttendanceRecord]:
         query = self.client.table("attendance").select("id,student_id,session_id,timestamp,liveness_result").order("id", desc=True)
+        if session_id is not None:
+            query = query.eq("session_id", session_id.strip())
+        rows = query.execute().data or []
+        return [AttendanceRecord(int(r["id"]), str(r["student_id"]), str(r["session_id"]), str(r["timestamp"]), str(r["liveness_result"])) for r in rows]
+
+    def get_student_attendance(self, student_id: str, session_id: str | None = None) -> list[AttendanceRecord]:
+        query = self.client.table("attendance").select(
+            "id,student_id,session_id,timestamp,liveness_result"
+        ).eq("student_id", student_id).order("id", desc=True)
         if session_id is not None:
             query = query.eq("session_id", session_id.strip())
         rows = query.execute().data or []

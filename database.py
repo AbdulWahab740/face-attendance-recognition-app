@@ -44,6 +44,16 @@ class AttendanceRecord:
     liveness_result: str
 
 
+@dataclass(frozen=True)
+class AccountRecord:
+    """Password-hash and role record; the hash is never returned by the API."""
+
+    email: str
+    password_hash: str
+    role: str
+    student_id: str | None
+
+
 def _utc_now_iso() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
@@ -138,6 +148,20 @@ class DatabaseManager:
                     );
                     """
                 )
+                conn.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS app_accounts (
+                        email TEXT PRIMARY KEY COLLATE NOCASE,
+                        password_hash TEXT NOT NULL,
+                        role TEXT NOT NULL CHECK (role IN ('admin', 'student')),
+                        student_id TEXT UNIQUE,
+                        created_at TEXT NOT NULL,
+                        FOREIGN KEY (student_id) REFERENCES students (id) ON DELETE CASCADE,
+                        CHECK ((role = 'admin' AND student_id IS NULL) OR
+                               (role = 'student' AND student_id IS NOT NULL))
+                    );
+                    """
+                )
         except sqlite3.Error as exc:
             raise DatabaseError(f"Failed to initialize database schema: {exc}") from exc
 
@@ -164,6 +188,43 @@ class DatabaseManager:
             name=str(row["name"]),
             created_at=str(row["created_at"]),
         )
+
+    def get_account(self, email: str) -> AccountRecord | None:
+        row = self._require_conn().execute(
+            "SELECT email, password_hash, role, student_id FROM app_accounts WHERE email = ? COLLATE NOCASE;",
+            (email.strip().casefold(),),
+        ).fetchone()
+        if row is None:
+            return None
+        return AccountRecord(str(row["email"]), str(row["password_hash"]), str(row["role"]), row["student_id"])
+
+    def create_account(self, email: str, password_hash: str, role: str, student_id: str | None = None) -> None:
+        if role not in {"admin", "student"} or (role == "student") != (student_id is not None):
+            raise ValueError("Invalid account role or student link.")
+        try:
+            with self._require_conn():
+                self._require_conn().execute(
+                    "INSERT INTO app_accounts (email, password_hash, role, student_id, created_at) VALUES (?, ?, ?, ?, ?);",
+                    (email.strip().casefold(), password_hash, role, student_id, _utc_now_iso()),
+                )
+        except sqlite3.IntegrityError as exc:
+            raise DuplicateStudentError("An account already exists for this email or student ID.") from exc
+        except sqlite3.Error as exc:
+            raise DatabaseError(f"Failed to create account: {exc}") from exc
+
+    def get_student_attendance(self, student_id: str, session_id: str | None = None) -> list[AttendanceRecord]:
+        conn = self._require_conn()
+        if session_id is None:
+            rows = conn.execute(
+                "SELECT id, student_id, session_id, timestamp, liveness_result FROM attendance WHERE student_id = ? ORDER BY id DESC;",
+                (student_id,),
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                "SELECT id, student_id, session_id, timestamp, liveness_result FROM attendance WHERE student_id = ? AND session_id = ? ORDER BY id DESC;",
+                (student_id, session_id.strip()),
+            ).fetchall()
+        return [AttendanceRecord(int(r["id"]), str(r["student_id"]), str(r["session_id"]), str(r["timestamp"]), str(r["liveness_result"])) for r in rows]
 
     def add_student(
         self,
