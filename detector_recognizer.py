@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import logging
 import os
+import sys
+from types import ModuleType
 from pathlib import Path
 from dataclasses import dataclass
 from enum import Enum
@@ -26,32 +28,56 @@ class ModelInitializationError(RuntimeError):
 
 
 def _prepare_vercel_scikit_image_compat() -> None:
-    """Avoid scikit-image's type-stub loader when Vercel omits ``.pyi`` files.
+    """Provide InsightFace's small alignment dependency without scikit-image.
 
-    InsightFace's face alignment code only needs ``transform`` and its
-    ``SimilarityTransform`` class. Vercel's Python bundle currently strips the
-    stub files that scikit-image's lazy loader expects at runtime, so register
-    those two exports directly before importing InsightFace.
+    InsightFace's face alignment path only needs a 2D similarity transform.
+    Supplying that operation with NumPy avoids bundling scikit-image and SciPy
+    into the constrained Vercel function.
     """
     if not os.getenv("VERCEL"):
         return
 
-    import lazy_loader
+    class SimilarityTransform:
+        def __init__(self, scale=None, rotation=None, translation=None):
+            self.params = np.eye(3, dtype=np.float64)
+            if scale is not None:
+                self.params[:2, :2] *= float(scale)
+            if rotation is not None:
+                angle = float(rotation)
+                c, s = np.cos(angle), np.sin(angle)
+                self.params[:2, :2] = [[c, -s], [s, c]] @ self.params[:2, :2]
+            if translation is not None:
+                self.params[:2, 2] = np.asarray(translation, dtype=np.float64)
 
-    attach_stub = lazy_loader.attach_stub
+        def estimate(self, source, destination):
+            src = np.asarray(source, dtype=np.float64)
+            dst = np.asarray(destination, dtype=np.float64)
+            if src.ndim != 2 or src.shape[1] != 2 or src.shape != dst.shape or len(src) < 2:
+                raise ValueError("Similarity transform needs matching Nx2 point arrays.")
+            src_mean, dst_mean = src.mean(axis=0), dst.mean(axis=0)
+            src_centered, dst_centered = src - src_mean, dst - dst_mean
+            denom = float(np.sum(src_centered * src_centered))
+            if denom <= 0.0:
+                raise ValueError("Cannot estimate transform from identical source points.")
+            real = float(np.sum(src_centered * dst_centered)) / denom
+            imag = float(np.sum(src_centered[:, 0] * dst_centered[:, 1] - src_centered[:, 1] * dst_centered[:, 0])) / denom
+            linear = np.asarray([[real, -imag], [imag, real]], dtype=np.float64)
+            self.params = np.eye(3, dtype=np.float64)
+            self.params[:2, :2] = linear
+            self.params[:2, 2] = dst_mean - linear @ src_mean
+            return True
 
-    def attach_stub_without_skimage_types(package_name: str, filename: str):
-        if package_name == "skimage":
-            return lazy_loader.attach(package_name, ["transform"])
-        if package_name == "skimage.transform":
-            return lazy_loader.attach(
-                package_name,
-                [],
-                {"_geometric": ["SimilarityTransform"]},
-            )
-        return attach_stub(package_name, filename)
+        def __add__(self, other):
+            combined = SimilarityTransform()
+            combined.params = other.params @ self.params
+            return combined
 
-    lazy_loader.attach_stub = attach_stub_without_skimage_types
+    transform_module = ModuleType("skimage.transform")
+    transform_module.SimilarityTransform = SimilarityTransform
+    skimage_module = ModuleType("skimage")
+    skimage_module.transform = transform_module
+    sys.modules["skimage.transform"] = transform_module
+    sys.modules["skimage"] = skimage_module
 
 
 class RecognitionStatus(str, Enum):

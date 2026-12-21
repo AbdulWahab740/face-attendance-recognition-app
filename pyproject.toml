@@ -5,7 +5,6 @@ requires-python = ">=3.12,<3.13"
 dependencies = [
     "numpy>=1.24.0,<2.0.0",
     "opencv-python-headless>=4.8.0,<5.0.0",
-    "pillow>=10.0.0",
     "insightface>=0.7.3",
     "onnxruntime>=1.16.0",
     "fastapi>=0.110.0",
@@ -20,4 +19,6 @@ entrypoint = "api:app"
 override-dependencies = [
     "opencv-python; python_version < '0'",
     "opencv-contrib-python; python_version < '0'",
+    "scikit-image; python_version < '0'",
+    "scipy; python_version < '0'",
 ]
